@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Copy, RefreshCw, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { RefreshCw, ShieldCheck } from 'lucide-react';
 import { adminFetch } from './adminApi';
 import { formatAdminDateTime, type AdminEnvStatus } from './types';
 import type {
@@ -21,8 +21,6 @@ interface StoreSettingsSectionProps {
   contactInquiries: ContactInquiry[];
   onChanged: (message: string) => Promise<void>;
 }
-
-const HASH_COMMAND = `node scripts/hash-password.mjs "YourStrongPassword"`;
 
 const METHOD_OPTIONS: Array<{ id: PaymentMethod; label: string }> = [
   { id: 'cod', label: 'Cash on Delivery (COD)' },
@@ -49,17 +47,8 @@ export function StoreSettingsSection({
   const [error, setError] = useState('');
   const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
 
-  // Team Administrator accounts (super_admin only)
+  // Single locked owner administrator (loaded from server)
   const [admins, setAdmins] = useState<AdminUserSummary[]>([]);
-  const [adminForm, setAdminForm] = useState<{
-    name: string;
-    email: string;
-    role: AdminRole;
-    password: string;
-  }>({ name: '', email: '', role: 'staff', password: '' });
-  const [adminMsg, setAdminMsg] = useState('');
-  const [adminErr, setAdminErr] = useState('');
-  const [creatingAdmin, setCreatingAdmin] = useState(false);
 
   useEffect(() => {
     if (!isSuperAdmin) return;
@@ -74,44 +63,6 @@ export function StoreSettingsSection({
       active = false;
     };
   }, [isSuperAdmin]);
-
-  const handleCreateAdmin = async (e: FormEvent) => {
-    e.preventDefault();
-    setAdminErr('');
-    setAdminMsg('');
-    if (!adminForm.email.trim() || adminForm.password.length < 10) {
-      setAdminErr('Enter a valid email and a password of at least 10 characters.');
-      return;
-    }
-    setCreatingAdmin(true);
-    const res = await adminFetch<{ admin: AdminUserSummary }>('/api/admin/admins', {
-      method: 'POST',
-      body: JSON.stringify(adminForm),
-    });
-    setCreatingAdmin(false);
-    if (!res.ok) {
-      setAdminErr(res.error || 'Could not add administrator.');
-      return;
-    }
-    if (res.data?.admin) {
-      setAdmins((prev) => [...prev, res.data!.admin]);
-    }
-    setAdminForm({ name: '', email: '', role: 'staff', password: '' });
-    setAdminMsg('Administrator account added.');
-    await onChanged('Added administrator account');
-  };
-
-  const handleDeleteAdmin = async (id: string) => {
-    setAdminErr('');
-    setAdminMsg('');
-    const res = await adminFetch(`/api/admin/admins/${id}`, { method: 'DELETE' });
-    if (!res.ok) {
-      setAdminErr(res.error || 'Could not remove administrator.');
-      return;
-    }
-    setAdmins((prev) => prev.filter((a) => a.id !== id));
-    await onChanged('Removed administrator account');
-  };
 
   const toggleMethod = (id: PaymentMethod) => {
     setForm((prev) => {
@@ -155,15 +106,6 @@ export function StoreSettingsSection({
     setRetryingLogId(null);
     if (res.ok) {
       await onChanged('WhatsApp retry attempted');
-    }
-  };
-
-  const copyCommand = async () => {
-    try {
-      await navigator.clipboard.writeText(HASH_COMMAND);
-      await onChanged('Copied password hash generator command');
-    } catch {
-      // ignore clipboard refusal
     }
   };
 
@@ -465,11 +407,9 @@ export function StoreSettingsSection({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="p-3 rounded-lg bg-[#FCF9F3] border border-[#E8DDCC]">
             <p className="text-[#57534E]">Auth Mode</p>
-            <p className="font-semibold text-[#263B32] capitalize mt-0.5">
-              {envStatus.security.authMode === 'env'
-                ? 'Environment variables'
-                : envStatus.security.authMode === 'claimed'
-                ? 'Claimed owner account'
+            <p className="font-semibold text-[#263B32] mt-0.5">
+              {envStatus.security.authMode === 'clerk'
+                ? 'Verified email (Clerk)'
                 : 'Unconfigured'}
             </p>
           </div>
@@ -499,43 +439,18 @@ export function StoreSettingsSection({
           </div>
         )}
 
-        {envStatus.security.envHashConfigured && envStatus.security.envHashFormatValid === false && (
-          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 leading-relaxed">
-            <code className="font-mono">ADMIN_PASSWORD_HASH</code> does not look like a valid bcrypt or scrypt hash. Generate a fresh bcrypt hash locally using the command below and update your hosting environment variable.
-          </div>
-        )}
-
-        <div className="space-y-2 pt-2 border-t border-[#E8DDCC]">
-          <p className="text-xs font-semibold text-[#263B32]">
-            Generate <code className="font-mono">ADMIN_PASSWORD_HASH</code> (bcrypt, run locally in Node.js)
-          </p>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <code className="flex-1 p-3 rounded-lg bg-[#14251E] text-[#E8DDCC] text-[11px] font-mono overflow-x-auto">
-              {HASH_COMMAND}
-            </code>
-            <button
-              type="button"
-              onClick={copyCommand}
-              className="min-h-[42px] px-4 rounded-lg border border-[#B69A65] text-xs font-semibold text-[#263B32] inline-flex items-center justify-center gap-1.5 shrink-0"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              Copy
-            </button>
-          </div>
-          <p className="text-[11px] text-[#57534E]">
-            Session secret (<code className="font-mono">SESSION_SECRET</code>):{' '}
-            {envStatus.security.sessionSecretConfigured ? 'Configured' : 'Using ephemeral runtime secret — set SESSION_SECRET in production'}
-          </p>
+        <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 leading-relaxed">
+          Admin sign-in is locked exclusively to the verified primary owner email via Clerk. No other email or password account can access the Admin Panel.
         </div>
       </section>
 
-      {/* Team Administrators (Super Admin Only) */}
+      {/* Authorized Administrator (Locked to Primary Owner) */}
       {isSuperAdmin && (
         <section className="bg-white border border-[#E8DDCC] rounded-xl p-5 space-y-4">
           <div className="flex items-center gap-2">
-            <UserPlus className="w-5 h-5 text-[#263B32]" />
+            <ShieldCheck className="w-5 h-5 text-[#263B32]" />
             <h2 className="font-serif text-lg font-medium text-[#263B32]">
-              Administrator Accounts
+              Authorized Administrator
             </h2>
           </div>
 
@@ -550,75 +465,18 @@ export function StoreSettingsSection({
                     {adm.name} · <span className="font-normal text-[#57534E]">{adm.email}</span>
                   </p>
                   <p className="text-[11px] text-[#725B2C] uppercase tracking-[0.08em]">
-                    {adm.role.replace('_', ' ')} · {adm.source === 'env' ? 'Environment' : 'Store DB'}
+                    {adm.role.replace('_', ' ')} · Exclusively Authorized
                   </p>
                 </div>
-                {adm.id !== 'env-super-admin' && adm.id !== 'claimed-super-admin' && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteAdmin(adm.id)}
-                    aria-label={`Remove ${adm.email}`}
-                    className="min-h-[34px] px-2.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 inline-flex items-center gap-1 shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Remove
-                  </button>
-                )}
               </div>
             ))}
             {admins.length === 0 && (
-              <p className="py-5 text-center text-xs text-[#57534E]">No additional administrator accounts loaded.</p>
+              <p className="py-5 text-center text-xs text-[#57534E]">Loading authorized owner email...</p>
             )}
           </div>
-
-          <form onSubmit={handleCreateAdmin} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
-            <input
-              type="text"
-              placeholder="Display name"
-              value={adminForm.name}
-              onChange={(e) => setAdminForm({ ...adminForm, name: e.target.value })}
-              className="h-10 px-3 rounded-lg border border-[#E8DDCC] bg-[#FCF9F3] text-xs"
-            />
-            <input
-              type="email"
-              required
-              placeholder="Email address"
-              value={adminForm.email}
-              onChange={(e) => setAdminForm({ ...adminForm, email: e.target.value })}
-              className="h-10 px-3 rounded-lg border border-[#E8DDCC] bg-[#FCF9F3] text-xs"
-            />
-            <select
-              value={adminForm.role}
-              onChange={(e) => setAdminForm({ ...adminForm, role: e.target.value as AdminRole })}
-              className="h-10 px-3 rounded-lg border border-[#E8DDCC] bg-[#FCF9F3] text-xs font-medium text-[#263B32]"
-            >
-              <option value="staff">Staff (orders &amp; view)</option>
-              <option value="admin">Admin (catalogue &amp; settings)</option>
-              <option value="super_admin">Super Admin (full access)</option>
-            </select>
-            <input
-              type="password"
-              required
-              minLength={10}
-              placeholder="Password (min. 10 chars)"
-              value={adminForm.password}
-              onChange={(e) => setAdminForm({ ...adminForm, password: e.target.value })}
-              className="h-10 px-3 rounded-lg border border-[#E8DDCC] bg-[#FCF9F3] text-xs"
-            />
-            <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs">
-                {adminErr && <span className="text-rose-700">{adminErr}</span>}
-                {adminMsg && <span className="text-emerald-800">{adminMsg}</span>}
-              </div>
-              <button
-                type="submit"
-                disabled={creatingAdmin}
-                className="min-h-[40px] px-4 rounded-lg bg-[#263B32] text-[#F8F5EF] text-xs font-semibold disabled:opacity-60"
-              >
-                {creatingAdmin ? 'Adding...' : 'Add Administrator'}
-              </button>
-            </div>
-          </form>
+          <p className="text-[11px] text-[#57534E]">
+            Adding additional admin accounts is disabled. Only the primary owner email verified through Clerk can access this portal.
+          </p>
         </section>
       )}
     </div>

@@ -10,22 +10,24 @@ import {
 } from './store.ts';
 import {
   checkLoginRateLimit,
-  claimOneTimeAdminAccount,
   clearLoginRateLimit,
   createAdminSession,
   createAdminUser,
   deleteAdminUser,
   destroyAdminSession,
   getAdminAuthStatus,
+  getAdminAuthStatusAsync,
   getAdminSecuritySummary,
+  getConfiguredAdminEmail,
   listAdminUsers,
   recordFailedLoginAttempt,
   requireAdmin,
   requireAdminCsrf,
   requireRole,
-  verifyAdminLogin,
+  resolveAuthorizedClerkRole,
   type AdminAuthedRequest,
 } from './adminAuth.ts';
+import { isClerkServerConfigured, verifyClerkAdminIdentity } from './clerkAuth.ts';
 import { dispatchWhatsAppNotification } from './whatsapp.ts';
 import {
   deleteLocalUploadByUrl,
@@ -365,129 +367,68 @@ export function registerAdminRoutes(app: Express): void {
   const requireSuperAdmin = requireRole('super_admin');
 
   // ---------------- PUBLIC ADMIN AUTH STATUS & LOGIN ----------------
-  app.get('/api/admin/auth/status', (req: Request, res: Response) => {
+  app.get('/api/admin/auth/status', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(getAdminAuthStatus(req));
+    res.json(await getAdminAuthStatusAsync(req));
   });
 
-  // One-time initial admin claim (automatically locked forever once claimed or env vars configured)
-  app.post('/api/admin/auth/setup', requireAdminCsrf, (req: Request, res: Response) => {
+  // Verified Clerk sign-in locked exclusively to joengaylor@gmail.com (never trusts client-supplied email)
+  app.post('/api/admin/auth/clerk', requireAdminCsrf, async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    const { email, password } = req.body as { email?: string; password?: string };
-    const rate = checkLoginRateLimit(req, String(email || 'setup'));
+    void getConfiguredAdminEmail();
+    if (!isClerkServerConfigured()) {
+      res.status(503).json({
+        error: 'Add CLERK_SECRET_KEY to your server environment variables to verify administrator sign-in with Clerk.',
+      });
+      return;
+    }
+
+    const rate = checkLoginRateLimit(req, 'clerk-admin');
     if (!rate.allowed) {
       res.status(429).json({
-        error: `Too many attempts. Please wait ${rate.retryAfterSeconds} seconds before trying again.`,
+        error: `Too many sign-in attempts. Please wait ${rate.retryAfterSeconds} seconds and try again.`,
         retryAfterSeconds: rate.retryAfterSeconds,
       });
       return;
     }
 
-    if (!email?.trim() || !password) {
-      res.status(400).json({ error: 'Please provide both an email address and a strong password.' });
-      return;
-    }
-
-    const result = claimOneTimeAdminAccount(req, email, password);
-    if (!result.ok) {
-      recordFailedLoginAttempt(req, email);
-      res.status(result.status).json({ error: result.error });
-      return;
-    }
-
-    clearLoginRateLimit(req, result.email);
-    const session = createAdminSession(req, res, result.email, 'super_admin');
-    res.status(201).json({
-      authenticated: true,
-      needsSetup: false,
-      authMode: 'claimed',
-      adminEmail: result.email,
-      role: 'super_admin',
-      sessionExpiresAt: session.expiresAt,
-    });
-  });
-
-  app.post('/api/admin/auth/login', requireAdminCsrf, (req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const { email, password } = req.body as { email?: string; password?: string };
-    const cleanEmail = String(email || '').trim().toLowerCase();
-
-    const rate = checkLoginRateLimit(req, cleanEmail);
-    if (!rate.allowed) {
-      const db = getDb();
-      recordActivityLog(db, {
-        action: 'login_rate_limited',
-        category: 'auth',
-        summary: `Login temporarily locked due to repeated failed attempts`,
-        actor: cleanEmail || 'anonymous',
-      });
-      saveDb(db);
-      res.status(429).json({
-        error: `Too many failed sign-in attempts. Please wait ${rate.retryAfterSeconds} seconds and try again.`,
-        retryAfterSeconds: rate.retryAfterSeconds,
+    const identity = await verifyClerkAdminIdentity(req);
+    if (!identity) {
+      recordFailedLoginAttempt(req, 'clerk-admin');
+      res.status(401).json({
+        error: 'Could not verify your sign-in session. Please sign in again with your verified email.',
       });
       return;
     }
 
-    if (!cleanEmail || !password || typeof password !== 'string') {
-      res.status(400).json({ error: 'Please enter both your admin email and password.' });
-      return;
-    }
-
-    const verify = verifyAdminLogin(cleanEmail, password);
-    if (!verify.ok) {
-      if (verify.mode === 'misconfigured') {
-        res.status(503).json({
-          error:
-            verify.message ||
-            'Administrator authentication is not properly configured on the server.',
-        });
-        return;
-      }
-
-      const retryAfterSeconds = recordFailedLoginAttempt(req, cleanEmail);
+    const role = resolveAuthorizedClerkRole(identity.email);
+    if (!role) {
+      recordFailedLoginAttempt(req, identity.email);
       const db = getDb();
       recordActivityLog(db, {
         action: 'login_failed',
         category: 'auth',
-        summary:
-          verify.mode === 'unconfigured'
-            ? 'Login attempt rejected — initial admin account not configured'
-            : 'Invalid admin credentials submitted',
-        actor: cleanEmail || 'anonymous',
+        summary: `Unauthorized email attempted admin sign-in (${identity.email})`,
+        actor: identity.email,
       });
       saveDb(db);
-
-      if (verify.mode === 'unconfigured') {
-        res.status(403).json({
-          error: 'No administrator account is configured yet. Complete initial setup first.',
-          needsSetup: true,
-        });
-        return;
-      }
-
-      if (retryAfterSeconds > 0) {
-        res.status(429).json({
-          error: `Too many failed sign-in attempts. Please wait ${retryAfterSeconds} seconds and try again.`,
-          retryAfterSeconds,
-        });
-        return;
-      }
-
-      res.status(401).json({ error: 'Invalid email or password.' });
+      res.status(403).json({
+        error: 'Access denied. Only the authorized owner email can access the Admin Panel.',
+      });
       return;
     }
 
-    clearLoginRateLimit(req, verify.email);
-    const session = createAdminSession(req, res, verify.email, verify.role);
+    clearLoginRateLimit(req, 'clerk-admin');
+    clearLoginRateLimit(req, identity.email);
+    const session = createAdminSession(req, res, identity.email.toLowerCase(), role);
     const db = getDb();
     recordActivityLog(db, {
       action: 'login_success',
       category: 'auth',
       targetType: 'session',
       targetId: session.id,
-      summary: `Administrator signed in (${verify.email}, ${verify.role})`,
-      actor: verify.email,
+      summary: `Administrator signed in via verified email (${identity.email}, ${role})`,
+      actor: identity.email,
     });
     saveDb(db);
 
@@ -495,9 +436,22 @@ export function registerAdminRoutes(app: Express): void {
       authenticated: true,
       needsSetup: false,
       authMode: getAdminAuthStatus(req).authMode,
-      adminEmail: verify.email,
-      role: verify.role,
+      adminEmail: identity.email.toLowerCase(),
+      role,
       sessionExpiresAt: session.expiresAt,
+    });
+  });
+
+  // Password-based admin login and setup have been permanently removed in favor of verified email sign-in
+  app.post('/api/admin/auth/setup', (_req: Request, res: Response) => {
+    res.status(410).json({
+      error: 'Admin password setup has been removed. Sign in at /admin/login with your verified administrator email.',
+    });
+  });
+
+  app.post('/api/admin/auth/login', (_req: Request, res: Response) => {
+    res.status(410).json({
+      error: 'Admin password login has been removed. Sign in at /admin/login with your verified administrator email.',
     });
   });
 
@@ -519,8 +473,8 @@ export function registerAdminRoutes(app: Express): void {
     res.json({ authenticated: false });
   });
 
-  app.get('/api/admin/auth/session', requireAdmin, (req: AdminAuthedRequest, res: Response) => {
-    res.json(getAdminAuthStatus(req));
+  app.get('/api/admin/auth/session', requireAdmin, async (req: AdminAuthedRequest, res: Response) => {
+    res.json(await getAdminAuthStatusAsync(req));
   });
 
   // Legacy endpoint alias — explicitly disabled in favor of email + scrypt auth
@@ -1751,21 +1705,19 @@ export function registerAdminRoutes(app: Express): void {
   });
 
   app.post('/api/admin/admins', requireAdmin, requireSuperAdmin, (req: AdminAuthedRequest, res: Response) => {
-    const { email, name, role, password } = req.body as {
+    const { email, name, role } = req.body as {
       email?: string;
       name?: string;
       role?: AdminRole;
-      password?: string;
     };
-    if (!email?.trim() || !password || !role) {
-      res.status(400).json({ error: 'Email, role, and password are required.' });
+    if (!email?.trim() || !role) {
+      res.status(400).json({ error: 'Email and role are required.' });
       return;
     }
     const result = createAdminUser({
       email,
       name: name || '',
       role,
-      password,
       actor: req.adminEmail || 'super_admin',
     });
     if (!result.ok) {

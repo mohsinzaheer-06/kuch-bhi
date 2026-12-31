@@ -300,7 +300,7 @@ export interface AdminUserSummary {
 export interface AdminAuthStatus {
   authenticated: boolean;
   needsSetup: boolean;
-  authMode: 'env' | 'claimed' | 'unconfigured';
+  authMode: 'clerk' | 'unconfigured';
   adminEmail?: string;
   role?: AdminRole;
   sessionExpiresAt?: string;

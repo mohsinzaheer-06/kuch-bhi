@@ -121,14 +121,10 @@ export interface AdminNewsletterSubscriber {
 }
 
 export interface AdminSecuritySummary {
-  authMode: 'env' | 'claimed' | 'unconfigured';
+  authMode: 'clerk' | 'unconfigured';
   envEmailConfigured: boolean;
-  envHashConfigured: boolean;
-  envHashFormatValid?: boolean;
-  envSecretConfigured: boolean;
-  sessionSecretConfigured?: boolean;
+  clerkServerConfigured?: boolean;
   isEphemeralStorage?: boolean;
-  hashAlgorithm?: string;
   sessionTtlHours: number;
   activeSessionsCount: number;
   rateLimitMaxAttempts: number;

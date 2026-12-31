@@ -45,6 +45,54 @@ export async function verifyClerkRequestToken(req: Request): Promise<string | nu
   }
 }
 
+const verifiedClerkEmailCache = new Map<string, { email: string; expiresAt: number }>();
+const CLERK_EMAIL_CACHE_TTL_MS = 60_000;
+
+/**
+ * Verifies a Clerk Bearer JWT and resolves the user's VERIFIED primary email from Clerk's API.
+ * Never trusts any client-supplied email string. Returns null if token or email verification fails.
+ */
+export async function verifyClerkAdminIdentity(
+  req: Request
+): Promise<{ clerkUserId: string; email: string } | null> {
+  const clerkUserId = await verifyClerkRequestToken(req);
+  if (!clerkUserId) return null;
+
+  const now = Date.now();
+  const cached = verifiedClerkEmailCache.get(clerkUserId);
+  if (cached && cached.expiresAt > now) {
+    return { clerkUserId, email: cached.email };
+  }
+
+  const secretKey = getClerkSecretKey();
+  if (!secretKey) return null;
+
+  try {
+    const client = createClerkClient({ secretKey });
+    const remote = await client.users.getUser(clerkUserId);
+    const primaryEmailObj =
+      remote.emailAddresses.find((e) => e.id === remote.primaryEmailAddressId) ||
+      remote.emailAddresses[0];
+
+    const email = primaryEmailObj?.emailAddress?.trim().toLowerCase() || '';
+    const isVerified = primaryEmailObj?.verification?.status === 'verified';
+    if (!email || !isVerified) return null;
+
+    verifiedClerkEmailCache.set(clerkUserId, {
+      email,
+      expiresAt: now + CLERK_EMAIL_CACHE_TTL_MS,
+    });
+    if (verifiedClerkEmailCache.size > 500) {
+      for (const [k, v] of verifiedClerkEmailCache.entries()) {
+        if (v.expiresAt <= now) verifiedClerkEmailCache.delete(k);
+      }
+    }
+    return { clerkUserId, email };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Looks up or provisions a store customer record keyed strictly by unique Clerk user ID.
  * Never links accounts by matching email address (protects against takeover and supports
