@@ -14,7 +14,6 @@ import { CheckoutAuthModal } from './components/CheckoutAuthModal';
 import { ClerkAuthBridge } from './components/ClerkAuthBridge';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AiAssistantLauncher } from './components/AiAssistantLauncher';
-import { ClerkAuthBot } from './components/ClerkAuthBot';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   ASH_CLERK_APPEARANCE,
@@ -300,7 +299,6 @@ function AppShell() {
       <WishlistAuthModal />
       <CheckoutAuthModal />
       {IS_CLERK_CONFIGURED && <ClerkAuthBridge />}
-      <ClerkAuthBot />
       <AiAssistantLauncher />
       <ToastBanner />
     </div>
